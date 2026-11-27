@@ -20,18 +20,37 @@ if env_path.exists():
                 key, value = line.split("=", 1)
                 os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
-# SECURITY
-SECRET_KEY = os.environ.get(
-    "DJANGO_SECRET_KEY",
-    "django-insecure-dev-only-change-in-production",
-)
-DEBUG = os.environ.get("DJANGO_DEBUG", "True").lower() in ("1", "true", "yes")
+IS_RENDER = bool(os.environ.get("RENDER"))
 
-ALLOWED_HOSTS = [
-    host.strip()
-    for host in os.environ.get("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
-    if host.strip()
-]
+# SECURITY
+SECRET_KEY = (
+    os.environ.get("SECRET_KEY")
+    or os.environ.get("DJANGO_SECRET_KEY")
+    or ("django-insecure-dev-only-change-in-production" if not IS_RENDER else "")
+)
+if not SECRET_KEY:
+    raise RuntimeError("SECRET_KEY or DJANGO_SECRET_KEY must be set in production.")
+
+raw_debug = (
+    os.environ.get("DEBUG")
+    if "DEBUG" in os.environ
+    else os.environ.get("DJANGO_DEBUG")
+)
+if raw_debug is None:
+    DEBUG = not IS_RENDER
+else:
+    DEBUG = raw_debug.strip().lower() in ("1", "true", "yes")
+
+raw_hosts = (
+    os.environ.get("ALLOWED_HOSTS")
+    or os.environ.get("DJANGO_ALLOWED_HOSTS")
+    or "localhost,127.0.0.1"
+)
+ALLOWED_HOSTS = [h.strip() for h in raw_hosts.split(",") if h.strip()]
+
+render_hostname = os.environ.get("RENDER_EXTERNAL_HOSTNAME", "").strip()
+if render_hostname and render_hostname not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append(render_hostname)
 
 # EXTERNAL API TOKENS
 APIFY_TOKEN = os.environ.get("APIFY_TOKEN", "")
@@ -118,28 +137,44 @@ STATIC_URL = "static/"
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
+
+def _split_env_list(var_name: str, defaults: list[str]) -> list[str]:
+    raw = os.environ.get(var_name, "").strip()
+    if not raw:
+        return defaults
+    return [item.strip().rstrip("/") for item in raw.split(",") if item.strip()]
+
+
 # CORS CONFIGURATION
-CORS_ALLOWED_ORIGINS = [
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-]
+CORS_ALLOWED_ORIGINS = _split_env_list(
+    "CORS_ALLOWED_ORIGINS",
+    [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
+)
 CORS_ALLOW_CREDENTIALS = True
 CORS_ALLOW_HEADERS = list(default_headers) + [
     "x-csrftoken",
 ]
 
 # CSRF CONFIGURATION
-CSRF_TRUSTED_ORIGINS = [
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-]
-CSRF_COOKIE_SAMESITE = "Lax"
-CSRF_COOKIE_SECURE = False
+CSRF_TRUSTED_ORIGINS = _split_env_list(
+    "CSRF_TRUSTED_ORIGINS",
+    [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
+)
+
+USE_HTTPS_COOKIES = not DEBUG
+CSRF_COOKIE_SAMESITE = "None" if USE_HTTPS_COOKIES else "Lax"
+CSRF_COOKIE_SECURE = USE_HTTPS_COOKIES
 CSRF_COOKIE_HTTPONLY = False
 
 # SESSION CONFIGURATION
-SESSION_COOKIE_SAMESITE = "Lax"
-SESSION_COOKIE_SECURE = False
+SESSION_COOKIE_SAMESITE = "None" if USE_HTTPS_COOKIES else "Lax"
+SESSION_COOKIE_SECURE = USE_HTTPS_COOKIES
 SESSION_COOKIE_HTTPONLY = True
 
 # REST FRAMEWORK

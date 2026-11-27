@@ -1,9 +1,8 @@
 from decimal import Decimal, InvalidOperation
 import os
 import re
-import time
 from typing import Any
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import quote_plus
 
 import requests
 from django.conf import settings
@@ -15,7 +14,6 @@ from retailers.models import Retailer
 
 
 ACTOR_ID = "hexagone-data~shoprite-scraper"
-ANAKIN_ACTION_ID = "act_shoprite_co_za_product_detail_ssr"
 
 DEFAULT_CATEGORY_URL = (
     "https://www.shoprite.co.za/department/"
@@ -33,15 +31,6 @@ def _get_apify_token() -> str:
         or ""
     )
     return token.strip()
-
-
-def _get_anakin_api_key() -> str:
-    key = (
-        getattr(settings, "ANAKIN_API_KEY", None)
-        or os.getenv("ANAKIN_API_KEY")
-        or ""
-    )
-    return key.strip()
 
 
 def _to_decimal(value: Any, default: Decimal | None = None) -> Decimal | None:
@@ -161,107 +150,13 @@ def fetch_shoprite_data(
         return []
 
 
-def fetch_shoprite_product_detail(item: dict[str, Any]) -> dict[str, Any]:
-    """Retrieve Shoprite product details and images using Anakin."""
-    api_key = _get_anakin_api_key()
-    if not api_key:
-        return {}
-
-    url = (item.get("url") or "").strip()
-    article_number = item.get("articleNumber")
-    unit = item.get("unitOfMeasure") or "EA"
-
-    if not url or not article_number:
-        return {}
-
-    product_slug = f"{article_number}{unit}"
-    path = urlparse(url).path.rstrip("/")
-    slug_name = path.split("/")[-1]
-    suffix = f"-{product_slug}"
-
-    if not slug_name.endswith(suffix):
-        print(f"[ANAKIN] Could not extract product slug: {url}")
-        return {}
-
-    slug_name = slug_name[: -len(suffix)]
-
-    headers = {
-        "X-API-Key": api_key,
-        "Content-Type": "application/json",
-    }
-
-    payload = {
-        "action_id": ANAKIN_ACTION_ID,
-        "params": {
-            "product_slug_name": slug_name,
-            "product_slug": product_slug,
-        },
-    }
-
-    try:
-        print(f"[ANAKIN] Fetching {slug_name}...")
-        response = requests.post(
-            "https://anakin.io/v1/wire/task",
-            headers=headers,
-            json=payload,
-            timeout=30,
-        )
-        response.raise_for_status()
-
-        submission = response.json()
-        job_id = submission.get("job_id")
-        if not job_id:
-            print(f"[ANAKIN] No job ID returned: {submission}")
-            return {}
-
-        job_url = f"https://anakin.io/v1/wire/jobs/{job_id}"
-
-        for _ in range(30):
-            time.sleep(3)
-            job_response = requests.get(job_url, headers=headers, timeout=30)
-            job_response.raise_for_status()
-            job = job_response.json()
-
-            if job.get("status") == "completed":
-                result = job.get("data") or {}
-                if result.get("status") != "ok":
-                    print("[ANAKIN] Product detail request unsuccessful.")
-                    return {}
-
-                detail = result.get("data") or {}
-                print(
-                    f"[ANAKIN] Retrieved "
-                    f"{detail.get('product_name', slug_name)}"
-                )
-                return detail
-
-            if job.get("status") == "failed":
-                print(f"[ANAKIN] Job failed: {job.get('error')}")
-                return {}
-
-        print("[ANAKIN] Product detail request timed out.")
-        return {}
-
-    except requests.RequestException as exc:
-        print(f"[ANAKIN] Request failed: {exc}")
-        return {}
-    except ValueError as exc:
-        print(f"[ANAKIN] Invalid response: {exc}")
-        return {}
-
-
-def save_shoprite_products(
-    items: list[dict[str, Any]],
-    enrich_images: bool = True,
-    max_anakin_details: int = 1,
-) -> int:
+def save_shoprite_products(items: list[dict[str, Any]]) -> int:
     """Upsert normalized Shoprite items into ProductListing and record price history."""
     if not items:
         return 0
 
     retailer = _get_or_create_shoprite_retailer()
     saved_count = 0
-    detail_requests = 0
     model_fields = {f.name for f in ProductListing._meta.get_fields()}
 
     with transaction.atomic():
@@ -291,27 +186,17 @@ def save_shoprite_products(
                 .first()
             )
 
-            detail: dict[str, Any] = {}
-            if (
-                enrich_images
-                and detail_requests < max_anakin_details
-                and (
-                    existing_product is None
-                    or not existing_product.image_url
-                )
-            ):
-                detail = fetch_shoprite_product_detail(item)
-                detail_requests += 1
-
-            images = detail.get("images") or []
+            raw_images = item.get("images") or item.get("imageUrls") or []
+            first_list_image = (
+                raw_images[0]
+                if isinstance(raw_images, list) and raw_images
+                else ""
+            )
             image_url = (
-                images[0]
-                if images
-                else (
-                    existing_product.image_url
-                    if existing_product
-                    else (item.get("imageUrl") or item.get("image_url") or "")
-                )
+                item.get("imageUrl")
+                or item.get("image_url")
+                or first_list_image
+                or (existing_product.image_url if existing_product else "")
             )
 
             barcodes = item.get("barcodes") or []
@@ -320,7 +205,7 @@ def save_shoprite_products(
                 if isinstance(barcodes, list) and barcodes
                 else ""
             )
-            barcode = str(detail.get("gtin") or barcode or "").strip()
+            barcode = str(item.get("gtin") or barcode or "").strip()
 
             promotions = item.get("promotions") or []
             attributes = item.get("attributes") or {}
@@ -369,28 +254,15 @@ def save_shoprite_products(
                 "box_content": item.get("boxContent"),
             }
 
-            if detail:
-                specifications["anakin_detail"] = {
-                    "category_tree": detail.get("category_tree"),
-                    "sub_category": detail.get("sub_category"),
-                    "pack_size": detail.get("pack_size"),
-                    "max_qty_allowed": detail.get("max_qty_allowed"),
-                    "seller_name": detail.get("seller_name"),
-                    "gtin": detail.get("gtin"),
-                }
-
             display_name = (
-                detail.get("product_name")
-                or item.get("displayName")
+                item.get("displayName")
                 or item.get("name")
                 or "Unknown Product"
             ).strip()[:255]
 
             defaults: dict[str, Any] = {
                 "name": display_name,
-                "brand": (
-                    detail.get("brand") or item.get("brand") or ""
-                ).strip()[:150],
+                "brand": (item.get("brand") or "").strip()[:150],
                 "current_price": current_price,
                 "previous_price": previous_price,
                 "is_on_special": is_on_special,
@@ -401,9 +273,7 @@ def save_shoprite_products(
             }
 
             if "description" in model_fields:
-                defaults["description"] = (
-                    detail.get("description") or item.get("description") or ""
-                )
+                defaults["description"] = item.get("description") or ""
             if "barcode" in model_fields and barcode:
                 defaults["barcode"] = barcode[:100]
             if "currency" in model_fields:
@@ -455,5 +325,4 @@ def save_shoprite_products(
             )
 
     print(f"\nSaved {saved_count} Shoprite products.")
-    print(f"Anakin detail requests: {detail_requests}")
     return saved_count
