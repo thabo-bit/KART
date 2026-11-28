@@ -33,6 +33,25 @@ from retailers.woolworths.services import (
 )
 
 
+def _safe_future_result(future, retailer_name: str) -> list[dict]:
+    try:
+        result = future.result(timeout=65)
+        if not isinstance(result, list):
+            return []
+        return [item for item in result if isinstance(item, dict)]
+    except Exception as e:
+        print(f"[WARN] {retailer_name} fetch failed: {e}")
+        return []
+
+
+def _safe_save(save_fn, items: list[dict], retailer_name: str) -> int:
+    try:
+        return save_fn(items)
+    except Exception as e:
+        print(f"[FAIL] {retailer_name} save error: {e}")
+        return 0
+
+
 # ==========================================
 # PUBLIC PRODUCT VIEWS
 # ==========================================
@@ -152,28 +171,29 @@ def trigger_makro_scrape(request):
                 max_pages=2,
             )
 
-            makro_items = f_makro.result()
-            woolworths_items = f_woolworths.result()
-            pnp_items = f_pnp.result()
-            shoprite_items = f_shoprite.result()
-            checkers_items = f_checkers.result()
-            takealot_items = f_takealot.result()
+            makro_dicts = _safe_future_result(f_makro, "Makro")
+            woolworths_dicts = _safe_future_result(f_woolworths, "Woolworths")
+            pnp_dicts = _safe_future_result(f_pnp, "Pick n Pay")
+            shoprite_dicts = _safe_future_result(f_shoprite, "Shoprite")
+            checkers_dicts = _safe_future_result(f_checkers, "Checkers")
+            takealot_dicts = _safe_future_result(f_takealot, "Takealot")
 
         makro_saved = 0
 
-        for item in makro_items:
-            if item.get("url"):
+        for item in makro_dicts:
+            url = item.get("url")
+            if url:
                 try:
-                    sync_makro_product(item.get("url"))
+                    sync_makro_product(url)
                     makro_saved += 1
                 except Exception as e:
                     print(f"[FAIL] Makro save error: {e}")
 
-        ww_saved = save_woolworths_products(woolworths_items)
-        pnp_saved = save_pnp_products(pnp_items)
-        shoprite_saved = save_shoprite_products(shoprite_items)
-        checkers_saved = save_checkers_products(checkers_items)
-        takealot_saved = save_takealot_products(takealot_items)
+        ww_saved = _safe_save(save_woolworths_products, woolworths_dicts, "Woolworths")
+        pnp_saved = _safe_save(save_pnp_products, pnp_dicts, "Pick n Pay")
+        shoprite_saved = _safe_save(save_shoprite_products, shoprite_dicts, "Shoprite")
+        checkers_saved = _safe_save(save_checkers_products, checkers_dicts, "Checkers")
+        takealot_saved = _safe_save(save_takealot_products, takealot_dicts, "Takealot")
 
         return Response({
             "status": "success",
@@ -251,7 +271,6 @@ def register_user(request):
             last_name=last_name,
         )
 
-        # Create Django authentication session
         login(request._request, user)
 
         return Response({
@@ -294,7 +313,6 @@ def login_user(request):
     )
 
     if user is not None:
-        # Create Django authentication session
         login(request._request, user)
 
         return Response({

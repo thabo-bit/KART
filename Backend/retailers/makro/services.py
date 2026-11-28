@@ -229,7 +229,6 @@ def sync_makro_listing(
 
 
 def fetch_makro_data(query: str, max_products: int = 5) -> list[dict[str, Any]]:
-    """Fetch Makro product items from Apify without saving to DB."""
     print(f"\n🔎 Searching Apify for Makro: '{query}'...")
 
     apify_token = _get_apify_token()
@@ -260,10 +259,10 @@ def fetch_makro_data(query: str, max_products: int = 5) -> list[dict[str, Any]]:
             api_url,
             params={"token": apify_token},
             json=payload,
-            timeout=180,
+            timeout=60,
         )
 
-        if response.status_code != 200:
+        if response.status_code not in (200, 201):
             print(
                 f"❌ Apify HTTP Error {response.status_code}: {response.text}"
             )
@@ -279,8 +278,9 @@ def fetch_makro_data(query: str, max_products: int = 5) -> list[dict[str, Any]]:
             print(f"❌ Unexpected Apify response format: {type(data)}")
             return []
 
-        print(f"✅ Makro returned {len(data)} products.")
-        return data
+        items = [entry for entry in data if isinstance(entry, dict)]
+        print(f"✅ Makro returned {len(items)} products.")
+        return items
 
     except requests.Timeout:
         print("❌ Makro search failed: Apify took too long to respond (Timeout).")
